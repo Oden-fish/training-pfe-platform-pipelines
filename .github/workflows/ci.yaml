@@ -71,8 +71,10 @@ jobs:
       - name: make (test)
         env:
           TARGETS: ${{ inputs.test-targets }}
-        # ターゲットを空白で分けて渡すため、引用符を付けない
-        run: make $TARGETS # shellcheck disable=SC2086
+        run: |
+          # ターゲットを空白で分けて渡すため、引用符を付けない
+          # shellcheck disable=SC2086
+          make $TARGETS
 
   publish:
     needs: test
@@ -97,4 +99,7 @@ jobs:
         env:
           TARGETS: ${{ inputs.publish-targets }}
           REGISTRY: ${{ vars.IMAGE_REGISTRY }}/${{ vars.IMAGE_NAMESPACE }}
-        run: make $TARGETS # shellcheck disable=SC2086
+        run: |
+          # ターゲットを空白で分けて渡すため、引用符を付けない
+          # shellcheck disable=SC2086
+          make $TARGETS
