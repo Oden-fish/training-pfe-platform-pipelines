@@ -1,0 +1,10 @@
+# 依存ライブラリのキャッシュ(task-make.yaml が使う)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ci-cache
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi

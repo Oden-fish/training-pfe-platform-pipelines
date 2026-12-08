@@ -1,0 +1,118 @@
+# リポジトリの Makefile のターゲットを呼ぶ。処理の中身は Makefile にある。
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: make
+spec:
+  description: 言語の道具が入ったコンテナの中で make を実行する。Docker Engine(Docker-in-Docker)も使える
+  params:
+    - name: targets
+      description: make のターゲット(空白区切り)
+    - name: builder-image
+      description: make を実行するイメージ。各リポジトリの Dev Container と同じものを使う
+    - name: registry
+      description: イメージの push 先(例 docker.io/<namespace>)。空のときは push しない
+      default: ""
+  workspaces:
+    - name: source
+    - name: dockerconfig
+      description: レジストリの認証情報(config.json)
+      optional: true
+      mountPath: /workspace/dockerconfig
+  volumes:
+    # ダウンロードした依存ライブラリのキャッシュ。実行のたびに取得し直さないように、PVC に残す。
+    # workspace にしないのは、Tekton の既定の設定では 1 つの Task で PVC の workspace を 2 つ使えないため
+    - name: cache
+      persistentVolumeClaim:
+        claimName: ci-cache
+    - name: docker-cli
+      emptyDir: {}
+    - name: docker-socket
+      emptyDir: {}
+    - name: docker-data
+      emptyDir: {}
+  sidecars:
+    # Testcontainers と docker buildx のための Docker Engine。
+    # 特権コンテナなので、ノードの root と同じことができる。勉強会の KinD の中だけで使う
+    - name: docker
+      # versions.env の DOCKER_VERSION
+      image: docker.io/library/docker:29.10.1-dind
+      args: [dockerd, --host=unix:///var/run/dind/docker.sock]
+      env:
+        # TCP では待ち受けず、共有したソケットだけで接続する
+        - name: DOCKER_TLS_CERTDIR
+          value: ""
+      securityContext:
+        privileged: true
+      readinessProbe:
+        exec:
+          command: [docker, --host=unix:///var/run/dind/docker.sock, version]
+        periodSeconds: 2
+        timeoutSeconds: 5
+        failureThreshold: 30
+      volumeMounts:
+        - name: docker-socket
+          mountPath: /var/run/dind
+        - name: docker-data
+          mountPath: /var/lib/docker
+  steps:
+    # Dev Container のイメージには docker コマンドが入っていない(features で入れている)ので、コピーして使う
+    - name: docker-cli
+      image: docker.io/library/docker:29.10.1-cli
+      env:
+        - name: DOCKERCONFIG_BOUND
+          value: $(workspaces.dockerconfig.bound)
+      script: |
+        #!/bin/sh
+        set -eu
+        mkdir -p /docker-cli/bin /docker-cli/config/cli-plugins
+        cp /usr/local/bin/docker /docker-cli/bin/
+        cp /usr/local/libexec/docker/cli-plugins/docker-buildx /docker-cli/config/cli-plugins/
+        if [ "$DOCKERCONFIG_BOUND" = "true" ]; then
+          cp /workspace/dockerconfig/config.json /docker-cli/config/config.json
+        fi
+      volumeMounts:
+        - name: docker-cli
+          mountPath: /docker-cli
+    - name: make
+      image: $(params.builder-image)
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: TARGETS
+          value: $(params.targets)
+        - name: REGISTRY
+          value: $(params.registry)
+        - name: DOCKER_HOST
+          value: unix:///var/run/dind/docker.sock
+        - name: DOCKER_CONFIG
+          value: /docker-cli/config
+        # Testcontainers が起動したコンテナのポートは、同じ Pod の localhost で開く
+        - name: TESTCONTAINERS_HOST_OVERRIDE
+          value: localhost
+        # 各言語のキャッシュの場所
+        - name: MAVEN_USER_HOME
+          value: /cache/m2
+        - name: MAVEN_ARGS
+          value: -Dmaven.repo.local=/cache/m2/repository
+        - name: GOMODCACHE
+          value: /cache/go-mod
+        - name: GOCACHE
+          value: /cache/go-build
+        - name: npm_config_cache
+          value: /cache/npm
+        - name: NEXT_TELEMETRY_DISABLED
+          value: "1"
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        export PATH="$PATH:/docker-cli/bin"
+        git config --global --add safe.directory "$PWD"
+        # ターゲットを空白で分けて渡すため、引用符を付けない
+        make $TARGETS
+      volumeMounts:
+        - name: cache
+          mountPath: /cache
+        - name: docker-cli
+          mountPath: /docker-cli
+        - name: docker-socket
+          mountPath: /var/run/dind
