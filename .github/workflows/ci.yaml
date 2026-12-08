@@ -1,0 +1,105 @@
+# 各リポジトリの CI から呼ぶ reusable workflow(ゴールデンパス)。
+# 処理の中身は各リポジトリの Makefile にあり、ここでは道具の準備と make の呼び出しだけを行う。
+#
+# 呼び出し側のリポジトリに設定しておくもの(training-pfe-workshop の scripts/setup-ci.sh で登録する):
+#   変数          IMAGE_REGISTRY(例: docker.io)、IMAGE_NAMESPACE、REGISTRY_USERNAME
+#   シークレット  REGISTRY_PASSWORD
+# IMAGE_NAMESPACE が未設定のときは、テストだけを行い、publish のジョブは飛ばす。
+name: ci
+
+on:
+  workflow_call:
+    inputs:
+      language:
+        description: java、go、node のどれか。言語の道具が要らないリポジトリ(Helm chart)では none
+        type: string
+        required: true
+      test-targets:
+        description: テストのジョブで呼ぶ make のターゲット
+        type: string
+        default: lint test
+      publish-targets:
+        description: publish のジョブで呼ぶ make のターゲット
+        type: string
+        default: image
+      java-version:
+        type: string
+        default: "25"
+      node-version:
+        type: string
+        default: "26"
+    secrets:
+      registry-password:
+        description: レジストリのパスワードまたはアクセストークン
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # &checkout などは YAML のアンカー。publish のジョブで、同じ手順を *checkout で使う
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &setup-java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: inputs.language == 'java'
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+          cache: maven
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: inputs.language == 'go'
+        with:
+          go-version-file: go.mod
+          # golangci-lint と ko のビルドもキャッシュするため、バージョンを書いている Makefile もキーに含める
+          cache-dependency-path: |
+            go.mod
+            Makefile
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.language == 'node'
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - name: make (test)
+        env:
+          TARGETS: ${{ inputs.test-targets }}
+        run: |
+          # ターゲットを空白で分けて渡すため、引用符を付けない
+          # shellcheck disable=SC2086
+          make $TARGETS
+
+  publish:
+    needs: test
+    # PR では push しない。main、release/*、タグのときだけ push する
+    if: >-
+      github.event_name != 'pull_request' && vars.IMAGE_NAMESPACE != '' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *setup-java
+      - *setup-go
+      - *setup-node
+      - name: レジストリにログインする
+        env:
+          IMAGE_REGISTRY: ${{ vars.IMAGE_REGISTRY }}
+          REGISTRY_USERNAME: ${{ vars.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.registry-password }}
+        run: docker login "$IMAGE_REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin <<< "$REGISTRY_PASSWORD"
+      - name: make (publish)
+        env:
+          TARGETS: ${{ inputs.publish-targets }}
+          REGISTRY: ${{ vars.IMAGE_REGISTRY }}/${{ vars.IMAGE_NAMESPACE }}
+        run: |
+          # ターゲットを空白で分けて渡すため、引用符を付けない
+          # shellcheck disable=SC2086
+          make $TARGETS
