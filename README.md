@@ -35,6 +35,26 @@ jobs:
 - `uses:` には式を使えないので、Owner を直接書いています。別の Organization に移植するときは、各リポジトリのこの行を置き換えてください。
 - このリポジトリを private にするときは、**Settings → Actions → General → Access** で、Organization 内のほかのリポジトリからの利用を許可してください。
 
+## Tekton
+
+`tekton/` に、GitHub Actions と同じ流れの Pipeline があります。クラスターへの入れ方と動かし方は、`training-pfe-workshop` の Ch3-2 を参照してください。
+
+```bash
+make install                                                        # Task と Pipeline を名前空間 ci に入れる
+make run REPO=loan-status-service                                   # テストだけ
+make registry-secret REGISTRY_USERNAME=<ユーザー名>                 # 認証情報の登録(push するとき)
+make run REPO=loan-status-service REGISTRY=docker.io/<namespace>    # テストと push
+```
+
+| ファイル | 内容 |
+|---|---|
+| `tekton/pipeline-ci.yaml` | Pipeline `ci`(clone → test → publish) |
+| `tekton/task-git-clone.yaml` | Git のリポジトリを clone する Task |
+| `tekton/task-make.yaml` | `make` を呼ぶ Task。特権の Docker-in-Docker をサイドカーで動かすので、勉強会の KinD の中だけで使う |
+| `tekton/cache-pvc.yaml` | 依存ライブラリのキャッシュ |
+
+`make` を実行するイメージは、各リポジトリの Dev Container と同じものです(`Makefile` の `BUILDER_IMAGE`)。
+
 ## バージョン
 
 利用側は、メジャーバージョンを表す移動タグ `v1` で参照します。変更をリリースするときは、SemVer のタグを付けてから `v1` を動かします。

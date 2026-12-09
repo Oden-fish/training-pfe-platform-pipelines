@@ -1,0 +1,41 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  description: Git のリポジトリを workspace に clone する
+  params:
+    - name: repo-url
+      description: clone する URL(HTTPS)
+    - name: revision
+      description: ブランチ、タグ、またはコミットの SHA
+    - name: image
+      description: git が入っているイメージ
+  workspaces:
+    - name: source
+  results:
+    - name: commit
+      description: checkout したコミットの SHA
+  steps:
+    - name: clone
+      image: $(params.image)
+      workingDir: $(workspaces.source.path)
+      env:
+        # パラメーターは環境変数で渡す(スクリプトに直接埋め込むと、値に含まれる記号がシェルに解釈される)
+        - name: REPO_URL
+          value: $(params.repo-url)
+        - name: REVISION
+          value: $(params.revision)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        git config --global --add safe.directory "$PWD"
+        git init --quiet .
+        git remote add origin "$REPO_URL"
+        # タグも取得する(Helm chart のバージョンは、タグから決まる)
+        git fetch --quiet --tags origin '+refs/heads/*:refs/remotes/origin/*'
+        commit="$(git rev-parse --verify --quiet "refs/remotes/origin/$REVISION^{commit}" \
+          || git rev-parse --verify "$REVISION^{commit}")"
+        git checkout --quiet --detach "$commit"
+        git log -1 --oneline
+        printf '%s' "$commit" > "$(results.commit.path)"

@@ -1,0 +1,70 @@
+# GitHub Actions の .github/workflows/ci.yaml と同じ流れ: clone → テスト → publish
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: ci
+spec:
+  params:
+    - name: repo-url
+    - name: revision
+      default: main
+    - name: builder-image
+    - name: test-targets
+      default: lint test
+    - name: publish-targets
+      default: image
+    - name: registry
+      description: イメージの push 先(例 docker.io/<namespace>)
+  workspaces:
+    - name: source
+    - name: dockerconfig
+      optional: true
+  results:
+    - name: commit
+      value: $(tasks.clone.results.commit)
+  tasks:
+    - name: clone
+      taskRef:
+        name: git-clone
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+        # 取得するイメージを増やさないように、make と同じイメージを使う
+        - name: image
+          value: $(params.builder-image)
+      workspaces:
+        - name: source
+    - name: test
+      runAfter: [clone]
+      taskRef:
+        name: make
+      params:
+        - name: targets
+          value: $(params.test-targets)
+        - name: builder-image
+          value: $(params.builder-image)
+      workspaces:
+        - name: source
+        # テストでも使う(Docker Hub から pull するときの回数制限を緩めるため)
+        - name: dockerconfig
+    - name: publish
+      runAfter: [test]
+      # push 先が空のときは、テストだけで終わる
+      when:
+        - input: $(params.registry)
+          operator: notin
+          values: [""]
+      taskRef:
+        name: make
+      params:
+        - name: targets
+          value: $(params.publish-targets)
+        - name: builder-image
+          value: $(params.builder-image)
+        - name: registry
+          value: $(params.registry)
+      workspaces:
+        - name: source
+        - name: dockerconfig
