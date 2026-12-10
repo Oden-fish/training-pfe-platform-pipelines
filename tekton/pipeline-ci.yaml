@@ -1,4 +1,4 @@
-# GitHub Actions の .github/workflows/ci.yaml と同じ流れ: clone → テスト → publish
+# GitHub Actions の .github/workflows/ci.yaml と同じ流れ: clone → テスト → publish → promote
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
@@ -15,6 +15,12 @@ spec:
       default: image
     - name: registry
       description: イメージの push 先(例 docker.io/<namespace>)
+    - name: env-repo-url
+      description: 環境リポジトリの URL。空のときは環境を更新しない(promote を飛ばす)
+      default: ""
+    - name: promote
+      description: 環境リポジトリで書き換える対象(application、status、notification、portal、chart)
+      default: ""
   workspaces:
     - name: source
     - name: dockerconfig
@@ -68,3 +74,31 @@ spec:
       workspaces:
         - name: source
         - name: dockerconfig
+    - name: promote
+      runAfter: [publish]
+      # push しなかったとき、環境リポジトリや対象が空のときは、環境を更新しない
+      when:
+        - input: $(params.registry)
+          operator: notin
+          values: [""]
+        - input: $(params.env-repo-url)
+          operator: notin
+          values: [""]
+        - input: $(params.promote)
+          operator: notin
+          values: [""]
+      taskRef:
+        name: promote
+      params:
+        - name: env-repo-url
+          value: $(params.env-repo-url)
+        - name: ref
+          value: $(params.revision)
+        - name: component
+          value: $(params.promote)
+        - name: source
+          value: $(params.repo-url)/commit/$(tasks.clone.results.commit)
+        - name: builder-image
+          value: $(params.builder-image)
+      workspaces:
+        - name: source
