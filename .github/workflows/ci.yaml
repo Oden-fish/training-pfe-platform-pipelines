@@ -1,10 +1,12 @@
 # 各リポジトリの CI から呼ぶ reusable workflow(ゴールデンパス)。
 # 処理の中身は各リポジトリの Makefile にあり、ここでは道具の準備と make の呼び出しだけを行う。
 #
-# 呼び出し側のリポジトリに設定しておくもの(training-pfe-workshop の scripts/setup-ci.sh で登録する):
+# 呼び出し側のリポジトリに設定しておくもの(training-pfe-workshop の scripts/setup-ci.sh と setup-promote.sh で登録する):
 #   変数          IMAGE_REGISTRY(例: docker.io)、IMAGE_NAMESPACE、REGISTRY_USERNAME
-#   シークレット  REGISTRY_PASSWORD
+#                 ENV_REPO(環境リポジトリ。<Owner>/<名前>)
+#   シークレット  REGISTRY_PASSWORD、ENV_REPO_TOKEN
 # IMAGE_NAMESPACE が未設定のときは、テストだけを行い、publish のジョブは飛ばす。
+# ENV_REPO が未設定のとき、または promote を指定していないときは、promote のジョブを飛ばす。
 name: ci
 
 on:
@@ -22,6 +24,16 @@ on:
         description: publish のジョブで呼ぶ make のターゲット
         type: string
         default: image
+      tag-targets:
+        description: タグ(v*)のときに publish のジョブで呼ぶ make のターゲット。空のときは publish-targets
+        type: string
+        default: ""
+      promote:
+        description: >-
+          publish の後に、環境リポジトリで書き換える対象(application、status、notification、portal、chart)。
+          空のときは環境リポジトリを更新しない
+        type: string
+        default: ""
       java-version:
         type: string
         default: "25"
@@ -31,6 +43,9 @@ on:
     secrets:
       registry-password:
         description: レジストリのパスワードまたはアクセストークン
+        required: false
+      env-repo-token:
+        description: 環境リポジトリに push し、PR を作るトークン(Contents と Pull requests の書き込み)
         required: false
 
 permissions:
@@ -97,9 +112,40 @@ jobs:
         run: docker login "$IMAGE_REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin <<< "$REGISTRY_PASSWORD"
       - name: make (publish)
         env:
-          TARGETS: ${{ inputs.publish-targets }}
+          TARGETS: ${{ github.ref_type == 'tag' && inputs.tag-targets || inputs.publish-targets }}
           REGISTRY: ${{ vars.IMAGE_REGISTRY }}/${{ vars.IMAGE_NAMESPACE }}
         run: |
           # ターゲットを空白で分けて渡すため、引用符を付けない
           # shellcheck disable=SC2086
           make $TARGETS
+
+  # 環境リポジトリを更新する PR を出す。main → dev(そのままマージ)、release/* → staging、タグ → production
+  promote:
+    needs: publish
+    if: inputs.promote != '' && vars.ENV_REPO != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - name: 環境リポジトリを取得する
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.ENV_REPO }}
+          ref: main
+          token: ${{ secrets.env-repo-token }}
+          path: .environments
+          # push は make promote が GH_TOKEN で行う(ここで認証情報を残すと、認証のヘッダーが重なる)
+          persist-credentials: false
+      - name: make promote
+        env:
+          GH_TOKEN: ${{ secrets.env-repo-token }}
+          COMPONENT: ${{ inputs.promote }}
+          REF: ${{ github.ref_name }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          # このコミットで push したもののバージョン(イメージのタグか chart のバージョン)
+          VERSION="$(make -s print-version)"
+          export VERSION
+          make -C .environments promote
