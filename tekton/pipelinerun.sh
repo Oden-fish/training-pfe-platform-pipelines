@@ -19,6 +19,8 @@ spec:
     - { name: test-targets, value: "${TEST_TARGETS}" }
     - { name: publish-targets, value: "${PUBLISH_TARGETS}" }
     - { name: registry, value: "${REGISTRY}" }
+    - { name: env-repo-url, value: "${ENV_REPO_URL}" }
+    - { name: promote, value: "${COMPONENT}" }
   workspaces:
     # ソースを置く PVC。PipelineRun ごとに作られ、PipelineRun を消すと一緒に消える
     - name: source

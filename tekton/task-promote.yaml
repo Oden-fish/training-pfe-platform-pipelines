@@ -1,0 +1,60 @@
+# 環境リポジトリの make promote を呼び、環境を更新する PR を出す。
+# GitHub Actions の .github/workflows/ci.yaml の promote のジョブと同じ処理。
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: promote
+spec:
+  description: >-
+    このコミットで push したもののバージョン(make print-version)を、環境リポジトリに書き込む PR を出す。
+    main → dev(そのままマージ)、release/* → staging、タグ v* → production
+  params:
+    - name: env-repo-url
+      description: 環境リポジトリの URL(HTTPS)
+    - name: ref
+      description: CI を動かしたブランチかタグ(main、release/1.0、v1.0.0 など)。環境はこれで決まる
+    - name: component
+      description: 環境リポジトリで書き換える対象(application、status、notification、portal、chart)
+    - name: source
+      description: PR の本文に書く、変更の元(コミットの URL など)
+      default: ""
+    - name: builder-image
+      description: make を実行するイメージ。各リポジトリの Dev Container と同じものを使う
+  workspaces:
+    - name: source
+      description: clone したリポジトリ(バージョンを調べるのに使う)
+  steps:
+    - name: promote
+      image: $(params.builder-image)
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: ENV_REPO_URL
+          value: $(params.env-repo-url)
+        - name: REF
+          value: $(params.ref)
+        - name: COMPONENT
+          value: $(params.component)
+        - name: SOURCE
+          value: $(params.source)
+        # 環境リポジトリに push し、PR を作るトークン(make env-repo-secret で登録する)
+        - name: GH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: env-repo-token
+              key: token
+        - name: GIT_AUTHOR_NAME
+          value: tekton-ci
+        - name: GIT_AUTHOR_EMAIL
+          value: tekton-ci@users.noreply.github.com
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        git config --global --add safe.directory '*'
+        # このコミットで push したもののバージョン(イメージのタグか chart のバージョン)
+        VERSION="$(make -s print-version)"
+        export VERSION
+        # トークンはコマンドの引数や .git/config に残さず、環境変数(GIT_CONFIG_*)で渡す
+        basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+        GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+          git clone --quiet --depth 1 --branch main "$ENV_REPO_URL" /tmp/environments
+        make -C /tmp/environments promote

@@ -5,4 +5,5 @@ resources:
   - cache-pvc.yaml
   - task-git-clone.yaml
   - task-make.yaml
+  - task-promote.yaml
   - pipeline-ci.yaml
